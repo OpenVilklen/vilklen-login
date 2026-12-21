@@ -1,0 +1,12 @@
+#%PAM-1.0
+# PAM service for vilklen-login (Debian/Ubuntu layout).
+# On other distros replace the @include lines with the equivalent
+# auth/account/session stacks (e.g. "system-local-login" on Arch).
+auth     requisite  pam_nologin.so
+@include common-auth
+@include common-account
+session  required   pam_loginuid.so
+session  optional   pam_keyinit.so force revoke
+@include common-session
+session  optional   pam_motd.so
+session  optional   pam_mail.so standard
