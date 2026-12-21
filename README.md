@@ -21,6 +21,22 @@ utmp/wtmp/lastlog records (logind covers this when pam_systemd is used), a
 graphical greeter (needs the GUI stack first), session choice (Wayland/X11),
 password-change flow when the password has expired.
 
+## تشغيله على vinit (توزيعتنا)
+vinit بيشغّل الـ services من غير terminal (stdin=/dev/null واللوج في ملف)،
+فـ `vilklen-login --tty tty1` بيفتح الـ tty بنفسه زي agetty: setsid +
+vhangup (بيطرد أي عمليات قديمة على الـ tty) + TIOCSCTTY. بعد logout بيخرج
+بـ 0 وvinit بيشغّله تاني (`restart = always`).
+
+    ./install-vinit.sh      # جوه نظام التوزيعة، كـ root
+
+- `dist/vinit/login.service`        ملف الخدمة (بيحل محل getty.service)
+- `dist/pam.d/vilklen-login.minimal` إعداد PAM بسيط بـ pam_unix بس
+- بيعمل بنفسه: `/run/user/UID` (XDG_RUNTIME_DIR)، وسجلات utmp/wtmp (`who`, `last`)
+- زرار F1/F2 بيستخدم `vctl poweroff|reboot` لو vinit شغال
+- الأخطاء بتروح لـ /var/log/vinit/login.log مش للشاشة
+- لو الـ login فشل في البدء 5 مرات في 30 ثانية vinit بيوقف المحاولة
+  (وده حماية من loop). تحتاج `vctl start login` يدوي بعدها.
+
 ## Install (systemd + PAM, as root)
     ./install.sh
 Test on tty2 first; keep tty1 on getty as a fallback.
