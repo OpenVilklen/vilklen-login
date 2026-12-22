@@ -1,0 +1,7 @@
+# شاشة الدخول بتاعتنا بدل agetty. تتحط في /etc/vinit/services/login.service
+# vinit بيشغّل الـ service من غير terminal (stdin=/dev/null) فلازم --tty
+# عشان الـ login يفتح الـ tty بنفسه. لما المستخدم يعمل logout بيخلص
+# بنجاح وvinit بيشغّله من جديد (restart = always).
+exec = /usr/bin/vilklen-login --tty tty1
+restart = always
+after = rootfs hostname
