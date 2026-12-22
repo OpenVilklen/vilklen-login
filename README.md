@@ -20,22 +20,7 @@ TUI greeter (crossterm) + PAM authentication + login-shell launch.
 utmp/wtmp/lastlog records (logind covers this when pam_systemd is used), a
 graphical greeter (needs the GUI stack first), session choice (Wayland/X11),
 password-change flow when the password has expired.
-
-## تشغيله على vinit (توزيعتنا)
-vinit بيشغّل الـ services من غير terminal (stdin=/dev/null واللوج في ملف)،
-فـ `vilklen-login --tty tty1` بيفتح الـ tty بنفسه زي agetty: setsid +
-vhangup (بيطرد أي عمليات قديمة على الـ tty) + TIOCSCTTY. بعد logout بيخرج
-بـ 0 وvinit بيشغّله تاني (`restart = always`).
-
-    ./install-vinit.sh      # جوه نظام التوزيعة، كـ root
-
-- `dist/vinit/login.service`        ملف الخدمة (بيحل محل getty.service)
-- `dist/pam.d/vilklen-login.minimal` إعداد PAM بسيط بـ pam_unix بس
-- بيعمل بنفسه: `/run/user/UID` (XDG_RUNTIME_DIR)، وسجلات utmp/wtmp (`who`, `last`)
-- زرار F1/F2 بيستخدم `vctl poweroff|reboot` لو vinit شغال
-- الأخطاء بتروح لـ /var/log/vinit/login.log مش للشاشة
-- لو الـ login فشل في البدء 5 مرات في 30 ثانية vinit بيوقف المحاولة
-  (وده حماية من loop). تحتاج `vctl start login` يدوي بعدها.
+## Play it on vinit (our distribution) vinit runs services without a terminal (stdin=/dev/null and login in a file), In 'vilklen-login --tty tty1' opens the tty itself like agetty: setsid + vhangup (removes any old operations on tty) + TIOCSCTTY. After loggingout, it outputs With 0 and vinit it will turn it on again ('restart = always')../install-vinit.sh# inside the distribution system, as root - 'dist/vinit/login.service' service file (replaces getty.service) - 'dist/pam.d/vilklen-login.minimal' is a simple PAM setup with just pam_unix - Works automatically: '/run/user/UID' (XDG_RUNTIME_DIR), and utmp/wtmp records ('who', 'last') - F1/F2 button uses 'vctl poweroff|reboot' if vinit is running - Errors go to /var/log/vinit/login.log not to the screen - If login fails to start 5 times in 30 seconds, vinit stops the attempt (This is loop protection). You need to manually 'VCTL start login' afterwards.vctl start login` After Manual.
 
 ## Install (systemd + PAM, as root)
     ./install.sh
