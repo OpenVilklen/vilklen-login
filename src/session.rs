@@ -2,9 +2,14 @@
 
 use crate::pam::{self, Pam};
 use std::ffi::{CStr, CString, c_char};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::{io, mem, ptr};
+
+unsafe extern "C" {
+    fn updwtmpx(file: *const c_char, ut: *const libc::utmpx);
+}
 
 pub struct UserInfo {
     pub name: String,
@@ -129,19 +134,30 @@ pub fn run(a: Authed) -> io::Result<()> {
 
     let mut cmd = Command::new(&shell);
     cmd.arg0(&argv0).env_clear();
-    for key in ["TERM", "LANG", "LC_ALL"] {
+    for key in ["LANG", "LC_ALL"] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);
         }
     }
+    // Some inits (vinit) don't set TERM. On a real VT the right value is "linux".
+    let term = std::env::var("TERM").ok().filter(|t| !t.is_empty());
+    let on_vt = tty.as_deref().is_some_and(|t| t.starts_with("/dev/tty"));
+    cmd.env("TERM", term.unwrap_or_else(|| if on_vt { "linux".into() } else { "dumb".into() }));
     cmd.env("HOME", &u.home)
         .env("SHELL", &shell)
         .env("USER", &u.name)
         .env("LOGNAME", &u.name)
         .env("PATH", path)
         .env("MAIL", format!("/var/mail/{}", u.name));
+    let mut have_runtime = false;
     for (k, v) in a.pam.env() {
+        have_runtime |= k == "XDG_RUNTIME_DIR";
         cmd.env(k, v); // PAM wins (XDG_RUNTIME_DIR, XDG_SESSION_ID, ...)
+    }
+    if !have_runtime {
+        if let Some(dir) = ensure_runtime_dir(u.uid, u.gid) {
+            cmd.env("XDG_RUNTIME_DIR", dir); // no logind: make it ourselves
+        }
     }
 
     let name_c = CString::new(u.name.as_str()).map_err(io::Error::other)?;
@@ -178,11 +194,122 @@ pub fn run(a: Authed) -> io::Result<()> {
         libc::signal(libc::SIGINT, libc::SIG_IGN);
         libc::signal(libc::SIGQUIT, libc::SIG_IGN);
     }
-    let status = cmd.status();
+    let status = cmd.spawn().and_then(|mut child| {
+        let tty_label = tty.clone().unwrap_or_else(|| "?".into());
+        record(libc::USER_PROCESS, child.id(), &a.user.name, &tty_label);
+        let st = child.wait();
+        record(libc::DEAD_PROCESS, child.id(), "", &tty_label);
+        st
+    });
 
     if let Some(t) = &tty {
         set_tty_owner(t, 0, tty_group()); // give the terminal back
     }
     drop(a); // closes PAM session + deletes credentials
     status.map(|_| ())
+}
+
+/// Become the session leader of `tty` and make it stdin/stdout/stderr, like
+/// agetty does. After this the init system does not need to set up the
+/// terminal for us: it only has to start (and restart) this program.
+pub fn attach_tty(name: &str) -> io::Result<()> {
+    let path = if name.starts_with('/') { name.to_string() } else { format!("/dev/{name}") };
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(&path)
+    };
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // SAFETY: plain libc terminal setup on fds we own.
+    unsafe {
+        libc::setsid(); // fails harmlessly if we already lead a session
+        let first = open()?;
+        libc::ioctl(first.as_raw_fd(), libc::TIOCSCTTY as _, 1);
+        // vhangup kicks out anything still attached to the old terminal
+        // (a previous user's leftover processes), so they cannot read the next login.
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::vhangup();
+        libc::signal(libc::SIGHUP, libc::SIG_DFL);
+        drop(first);
+
+        let tty = open()?;
+        let fd = tty.as_raw_fd();
+        if libc::ioctl(fd, libc::TIOCSCTTY as _, 1) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // stdin/stdout -> the terminal. stderr stays where the init put it
+        // (vinit: /var/log/vinit/NAME.log) so diagnostics don't corrupt the screen.
+        libc::dup2(fd, 0);
+        libc::dup2(fd, 1);
+        // Start from a sane line discipline.
+        let mut t: libc::termios = mem::zeroed();
+        if libc::tcgetattr(0, &mut t) == 0 {
+            t.c_iflag |= libc::ICRNL | libc::IXON;
+            t.c_oflag |= libc::OPOST | libc::ONLCR;
+            t.c_lflag |= libc::ISIG | libc::ICANON | libc::ECHO | libc::ECHOE | libc::ECHOK | libc::IEXTEN;
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+        }
+        if fd > 2 {
+            drop(tty);
+        } else {
+            mem::forget(tty);
+        }
+    }
+    Ok(())
+}
+
+/// Without systemd-logind nobody makes /run/user/UID, so do it when PAM did not.
+fn ensure_runtime_dir(uid: u32, gid: u32) -> Option<String> {
+    let dir = format!("/run/user/{uid}");
+    let c = CString::new(dir.as_str()).ok()?;
+    // SAFETY: valid C string; mkdir/chown on a path we compose from a numeric uid.
+    unsafe {
+        libc::mkdir(c"/run/user".as_ptr(), 0o755);
+        if libc::mkdir(c.as_ptr(), 0o700) == 0 {
+            libc::chown(c.as_ptr(), uid, gid);
+        }
+        let mut st: libc::stat = mem::zeroed();
+        if libc::stat(c.as_ptr(), &mut st) == 0 && st.st_uid == uid {
+            Some(dir)
+        } else {
+            None
+        }
+    }
+}
+
+/// Record the login in utmp/wtmp (what `who`, `last` and `w` read).
+fn record(kind: libc::c_short, pid: u32, user: &str, tty: &str) {
+    // SAFETY: zeroed utmpx is valid; strings are copied with a length bound.
+    unsafe {
+        let mut u: libc::utmpx = mem::zeroed();
+        u.ut_type = kind;
+        u.ut_pid = pid as _;
+        let line = tty.strip_prefix("/dev/").unwrap_or(tty);
+        let copy = |dst: &mut [c_char], src: &str| {
+            let max = dst.len() - 1;
+            for (d, s) in dst.iter_mut().zip(src.bytes().take(max)) {
+                *d = s as c_char;
+            }
+        };
+        copy(&mut u.ut_line, line);
+        copy(&mut u.ut_user, if kind == libc::USER_PROCESS { user } else { "" });
+        let id = line.strip_prefix("tty").unwrap_or(line);
+        for (d, s) in u.ut_id.iter_mut().zip(id.bytes().rev().take(4).collect::<Vec<_>>().into_iter().rev()) {
+            *d = s as c_char;
+        }
+        let mut tv: libc::timeval = mem::zeroed();
+        libc::gettimeofday(&mut tv, ptr::null_mut());
+        u.ut_tv.tv_sec = tv.tv_sec as _;
+        u.ut_tv.tv_usec = tv.tv_usec as _;
+        for f in ["/run/utmp", "/var/log/wtmp"] {
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(f);
+        }
+        libc::setutxent();
+        libc::pututxline(&u);
+        libc::endutxent();
+        updwtmpx(c"/var/log/wtmp".as_ptr(), &u);
+    }
 }

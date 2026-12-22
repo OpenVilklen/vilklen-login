@@ -102,7 +102,10 @@ impl Ui {
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        let (w, h) = terminal::size()?;
+        let (mut w, mut h) = terminal::size().unwrap_or((80, 24));
+        if w == 0 || h == 0 {
+            (w, h) = (80, 24); // serial consoles may not report a size
+        }
         let bw = BOX_W.min(w);
         let x0 = (w - bw) / 2;
         let y0 = h.saturating_sub(BOX_H) / 2;
