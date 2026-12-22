@@ -1,4 +1,3 @@
-
 exec = /usr/bin/vilklen-login --tty tty1
 restart = always
 after = rootfs hostname
