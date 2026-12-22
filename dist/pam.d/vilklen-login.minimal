@@ -1,6 +1,5 @@
 #%PAM-1.0
-# أبسط إعداد PAM لتوزيعة من الصفر (من غير systemd/logind): pam_unix بيقرا
-# /etc/passwd و/etc/shadow. ضيف pam_limits.so / pam_motd.so لو حبيت.
+
 auth     required  pam_nologin.so
 auth     required  pam_unix.so
 account  required  pam_unix.so
