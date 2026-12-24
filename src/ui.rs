@@ -124,11 +124,20 @@ impl Ui {
         }
         row(o, BOX_H - 1, '╰', &"─".repeat(inner), '╯')?;
 
+        // Vilklen logo above the box, when there is room for it.
+        let brand = self.title.starts_with("Vilklen");
+        if brand && y0 >= 7 {
+            const LOGO: [&str; 5] = ["██      ██", " ██    ██ ", "  ██  ██  ", "   ████   ", "    ██    "];
+            for (i, line) in LOGO.iter().enumerate() {
+                queue!(o, MoveTo((w.saturating_sub(10)) / 2, y0 - 6 + i as u16), SetForegroundColor(Color::Green), Print(line))?;
+            }
+        }
+
         // Title + subtitle
         queue!(
             o,
             MoveTo(x0 + 1, y0 + 1),
-            SetForegroundColor(Color::Cyan),
+            SetForegroundColor(if brand { Color::Green } else { Color::Cyan }),
             SetAttribute(Attribute::Bold),
             Print(center(&self.title, inner)),
             SetAttribute(Attribute::Reset),
